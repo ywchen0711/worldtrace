@@ -24,10 +24,23 @@
   const pinIcon = (e, size) => L.divIcon({ className: 'pin', html: e, iconSize: [size || 28, size || 28], iconAnchor: [(size || 28) / 2, (size || 28) - 2] });
   const medalIcon = mode => L.divIcon({ className: '', html: '<div class="medal' + (mode === 'home' ? ' bronze' : '') + '">★</div>', iconSize: [26, 26], iconAnchor: [13, 13] });
   function baseMap(div, opt) {
-    const m = L.map(div, Object.assign({ worldCopyJump: true, minZoom: 1, zoomControl: true, attributionControl: true }, opt || {}));
+    const m = L.map(div, Object.assign({ worldCopyJump: true, minZoom: 1, zoomControl: true, attributionControl: true, tapTolerance: 20 }, opt || {}));
     L.tileLayer(TILES, { maxZoom: 18, attribution: ATTR }).addTo(m);
+    // 「回到起點」：放大之後一按就回到這張地圖一開始的範圍（觸控板、iPad 都適用）
+    const Reset = L.Control.extend({ options: { position: 'topleft' }, onAdd() {
+      const d = L.DomUtil.create('div', 'leaflet-bar reset-ctl'), a = L.DomUtil.create('a', '', d);
+      a.href = '#'; a.title = '回到整張地圖'; a.setAttribute('role', 'button'); a.textContent = '⟲';
+      L.DomEvent.disableClickPropagation(d);
+      L.DomEvent.on(a, 'click', e => { L.DomEvent.preventDefault(e); if (m._home) m._home(); });
+      return d;
+    } });
+    new Reset().addTo(m);
+    m._home = () => m.setView([20, 10], 1);
     return m;
   }
+  const fit = m => { if (maps.includes(m) && m._container && m._container.isConnected) m.invalidateSize(); };
+  // 設定地圖的「起點」並立刻前往
+  const homeView = (m, fn) => { m._home = fn; fn(); };
   function nearestPlace(p) { let best = null, bd = 1e9; for (const q of WT.PLACES) { const d = WT.dist(p, { lat: q[1], lon: q[2] }); if (d < bd) { bd = d; best = q; } } return { name: best[0], d: bd }; }
 
   // ══════ 首頁 ══════
@@ -113,6 +126,8 @@
 
   async function nextRound(root) {
     const g = game; if (!g || g.dead) return;
+    // 上一題的地圖先好好收掉，免得它的動畫還在跑
+    maps.forEach(m => { try { m.stop(); m.remove(); } catch (e) { /* 已移除 */ } }); maps = [];
     root.innerHTML = '';
     const load = el('div', 'loading', '<div class="spin"></div><div class="msg">正在前往第 ' + (g.round + 1) + ' 個地點…</div>'); root.appendChild(load);
     let r;
@@ -122,6 +137,7 @@
     g.next = g.round < ROUNDS ? makeRound(g.mode) : null;   // 背景先準備下一題
     root.innerHTML = '';
     const view = el('div', 'view'); root.appendChild(view);
+    const gs = el('div', 'guess'), md = el('div', 'map'), btns = el('div', 'btns'), size = el('button', 'size', '⤢ 放大'), btn = el('button', 'go', '📍 就是這裡！'); btn.disabled = true;
     if (r.kind === 'google') {
       const pd = el('div', 'pano'); view.appendChild(pd);
       new google.maps.StreetViewPanorama(pd, { pano: r.pano, addressControl: false, showRoadLabels: false, fullscreenControl: false, motionTracking: false, motionTrackingControl: false, zoomControl: true, linksControl: true, clickToGo: true, panControl: false });
@@ -129,23 +145,30 @@
       const blur = el('div', 'blur'), img = el('img', 'main'); img.alt = ''; img.draggable = false;
       view.appendChild(blur); view.appendChild(img);
       const strip = el('div', 'strip', r.photos.length > 1 ? '<span class="lab">附近的景色</span>' : '');
-      const show = i => { img.style.opacity = 0; const u = r.photos[i].url; const im = new Image(); im.onload = () => { img.src = u; blur.style.backgroundImage = `url("${u}")`; img.style.opacity = 1; }; im.src = u; strip.querySelectorAll('img').forEach((t, j) => t.classList.toggle('on', j === i)); g.photo = i; };
+      let show = i => { img.style.opacity = 0; const u = r.photos[i].url; const im = new Image(); im.onload = () => { img.src = u; blur.style.backgroundImage = `url("${u}")`; img.style.opacity = 1; }; im.src = u; strip.querySelectorAll('img').forEach((t, j) => t.classList.toggle('on', j === i)); g.photo = i; };
       if (r.photos.length > 1) r.photos.forEach((p, i) => { const t = el('img'); t.src = p.url; t.alt = ''; t.onclick = () => show(i); strip.appendChild(t); });
       view.appendChild(strip);
-      img.onclick = () => view.classList.toggle('cover');
+      const unz = el('button', 'unzoom', '⟲ 復原照片'); view.appendChild(unz);
+      const hint = el('div', 'hint', r.photos.length > 1 ? '兩指放大・雙擊放大／復原・左右滑動換一張' : '兩指放大・雙擊放大／復原'); view.appendChild(hint);
+      setTimeout(() => { hint.style.opacity = 0; }, 3500);
+      const zoom = photoZoom(view, img, d => show((g.photo + (d > 0 ? 1 : r.photos.length - 1)) % r.photos.length), () => gs.classList.remove('big'));
+      unz.onclick = e => { e.stopPropagation(); zoom.reset(); };
+      const show0 = show; show = i => { zoom.reset(true); show0(i); };
       show(0);
       g.keys = e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') show((g.photo + (e.key === 'ArrowRight' ? 1 : r.photos.length - 1)) % r.photos.length); };
     }
     const top = el('div', 'top', `<button onclick="location.hash='#home'">✕</button><span class="chip"><small>地點</small>${g.round} / ${ROUNDS}</span><span class="chip"><small>分數</small>${g.total.toLocaleString()}</span><span class="sp"></span><span class="chip"><small>🏅 範圍</small>${fmtKm(RANGE[g.mode][S.range])}</span>`);
     root.appendChild(top);
-    const gs = el('div', 'guess'), md = el('div', 'map'), btn = el('button', 'go', '📍 就是這裡！'); btn.disabled = true;
-    gs.appendChild(md); gs.appendChild(btn); root.appendChild(gs);
+    btns.appendChild(size); btns.appendChild(btn); gs.appendChild(md); gs.appendChild(btns); root.appendChild(gs);
     const m = baseMap(md); maps.push(m);
-    if (g.mode === 'home') m.setView([g.home.lat, g.home.lon], 12); else m.setView([20, 10], 1);
+    if (g.mode === 'home') homeView(m, () => m.setView([g.home.lat, g.home.lon], 12)); else homeView(m, () => m.setView([20, 10], 1));
+    // 放大／縮小猜測地圖（觸控裝置沒有「滑鼠移上去」，所以用按鈕）
+    const sizeLabel = () => { size.textContent = gs.classList.contains('big') ? '⤡ 縮小' : '⤢ 放大'; };
+    size.onclick = () => { gs.classList.toggle('big'); sizeLabel(); };
+    new MutationObserver(sizeLabel).observe(gs, { attributes: true, attributeFilter: ['class'] });
     let mk = null;
     m.on('click', e => { const p = e.latlng.wrap(); g.guess = { lat: p.lat, lon: p.lng }; if (mk) mk.setLatLng(p); else mk = L.marker(p, { icon: pinIcon('📍') }).addTo(m); btn.disabled = false; });
-    gs.addEventListener('touchstart', () => gs.classList.add('big'), { passive: true });
-    setTimeout(() => m.invalidateSize(), 250); gs.addEventListener('transitionend', () => m.invalidateSize());
+    setTimeout(() => fit(m), 250); gs.addEventListener('transitionend', () => fit(m));
     btn.onclick = () => reveal(root);
     WT._round = { truth: { lat: r.lat, lon: r.lon }, map: m, guessAt: (lat, lon) => m.fire('click', { latlng: L.latLng(lat, lon) }), submit: () => btn.click() };
   }
@@ -170,11 +193,12 @@
     const a = L.latLng(g.guess.lat, g.guess.lon), b = L.latLng(truth.lat, truth.lon);
     let bb = b.lng; while (bb - a.lng > 180) bb -= 360; while (a.lng - bb > 180) bb += 360;   // 線走比較短的那一邊
     const b2 = L.latLng(truth.lat, bb);
-    L.marker(a, { icon: pinIcon('📍') }).addTo(m).bindTooltip('你猜的');
-    L.marker(b2, { icon: honor ? medalIcon(g.mode) : pinIcon('🚩') }).addTo(m).bindTooltip('真正的地點');
+    L.marker(a, { icon: pinIcon('📍') }).addTo(m).bindTooltip('你猜的', { permanent: true, direction: 'top', offset: [0, -24] });
+    L.marker(b2, { icon: honor ? medalIcon(g.mode) : pinIcon('🚩') }).addTo(m).bindTooltip('真正的地點', { permanent: true, direction: 'top', offset: [0, -24] });
     L.polyline([a, b2], { color: '#c0634f', weight: 3, dashArray: '8 8' }).addTo(m);
     if (honor) L.circle(b2, { radius: range * 1000, color: '#d9b45a', weight: 1, fillOpacity: .08 }).addTo(m);
-    m.fitBounds(L.latLngBounds([a, b2]).pad(.35), { maxZoom: g.mode === 'home' ? 15 : 9 });
+    homeView(m, () => m.fitBounds(L.latLngBounds([a, b2]).pad(.35), { maxZoom: g.mode === 'home' ? 15 : 9 }));
+    setTimeout(() => fit(m), 200);
     ov.querySelector('#nx').onclick = () => { if (g.round < ROUNDS) nextRound(root); else summary(); };
     WT._lastResult = res;
   }
@@ -203,7 +227,7 @@
     side.innerHTML = `<header><h2>🏅 我的榮譽地圖</h2><div class="note">共 ${list.length} 枚：環遊世界 ${w}、我家附近 ${list.length - w}</div></header><div class="list"></div>
       <footer><button onclick="location.hash='#home'">← 首頁</button><button class="go" onclick="location.hash='#play/world'">再去探險</button><span style="flex:1"></span><button id="clr" title="清除全部">🗑</button></footer>`;
     root.appendChild(md); root.appendChild(side); app.appendChild(root);
-    const m = baseMap(md); maps.push(m); m.setView([22, 20], 2);
+    const m = baseMap(md); maps.push(m); homeView(m, () => m.setView([22, 20], 2));
     const lb = side.querySelector('.list'), pts = [];
     if (!list.length) lb.innerHTML = '<div class="note" style="padding:18px">還沒有榮譽點。猜得夠近，就會在這張地圖上插上一枚。</div>';
     list.forEach(h => {
@@ -214,9 +238,62 @@
       it.onclick = () => { m.flyTo(ll, Math.max(m.getZoom(), h.mode === 'home' ? 13 : 6)); mk.openPopup(); };
       lb.appendChild(it);
     });
-    if (pts.length > 1) m.fitBounds(L.latLngBounds(pts).pad(.3), { maxZoom: 6 }); else if (pts.length) m.setView(pts[0], 5);
+    if (pts.length > 1) homeView(m, () => m.fitBounds(L.latLngBounds(pts).pad(.3), { maxZoom: 6 })); else if (pts.length) homeView(m, () => m.setView(pts[0], 5));
     side.querySelector('#clr').onclick = () => { if (list.length && confirm('確定要清除全部 ' + list.length + ' 枚榮譽點嗎？')) { ls.set('wt-honors', []); honors(); } };
   }
+
+  // ══════ 照片：兩指縮放、拖曳、雙擊、滑動換張、滾輪 ══════
+  function photoZoom(view, img, swipe, onTap) {
+    let s = 1, tx = 0, ty = 0, start = null, lastTap = 0, moved = false;
+    const pts = new Map();
+    const apply = (anim) => { img.style.transition = anim ? 'transform .2s, opacity .25s' : 'opacity .25s'; img.style.transform = `translate(${tx}px,${ty}px) scale(${s})`; view.classList.toggle('zoomed', s > 1.01); };
+    const clamp = () => { const w = view.clientWidth, h = view.clientHeight; s = Math.min(6, Math.max(1, s)); if (s <= 1.01) { s = 1; tx = 0; ty = 0; return; } tx = Math.min(0, Math.max(w - w * s, tx)); ty = Math.min(0, Math.max(h - h * s, ty)); };
+    const zoomAt = (x, y, ns) => { const r = view.getBoundingClientRect(), px = x - r.left, py = y - r.top; tx = px - (px - tx) * ns / s; ty = py - (py - ty) * ns / s; s = ns; clamp(); };
+    const ui = e => e.target.closest('.strip, .unzoom, .guess, .top');
+    view.addEventListener('pointerdown', e => {
+      if (ui(e)) return;
+      view.setPointerCapture && view.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      moved = false;
+      if (pts.size === 1) start = { x: e.clientX, y: e.clientY, tx, ty, t: Date.now() };
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; start = { d: Math.hypot(a.x - b.x, a.y - b.y), s, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, tx, ty }; }
+    });
+    view.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId) || !start) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pts.size >= 2 && start.d) {
+        const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+        s = start.s; tx = start.tx + (cx - start.cx); ty = start.ty + (cy - start.cy);
+        zoomAt(cx, cy, start.s * d / start.d); moved = true; apply(false);
+      } else if (pts.size === 1 && !start.d) {
+        const dx = e.clientX - start.x, dy = e.clientY - start.y;
+        if (Math.abs(dx) + Math.abs(dy) > 8) moved = true;
+        if (s > 1) { tx = start.tx + dx; ty = start.ty + dy; clamp(); apply(false); }
+      }
+    });
+    const end = e => {
+      if (!pts.has(e.pointerId)) return;
+      const p = pts.get(e.pointerId); pts.delete(e.pointerId);
+      if (pts.size === 1) { const [q] = [...pts.values()]; start = { x: q.x, y: q.y, tx, ty, t: Date.now() }; return; }   // 兩指放開一指：繼續拖曳
+      if (pts.size) return;
+      const st = start; start = null;
+      if (!st || st.d) return;
+      const dx = p.x - st.x, dy = p.y - st.y;
+      if (s === 1 && moved && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5 && Date.now() - st.t < 700) { swipe(dx < 0 ? 1 : -1); return; }
+      if (moved) return;
+      const now = Date.now();
+      if (now - lastTap < 320) { lastTap = 0; if (s > 1) reset(); else { zoomAt(p.x, p.y, 2.5); apply(true); } return; }
+      lastTap = now;
+      onTap();
+    };
+    view.addEventListener('pointerup', end); view.addEventListener('pointercancel', end);
+    view.addEventListener('wheel', e => { if (ui(e)) return; e.preventDefault(); zoomAt(e.clientX, e.clientY, s * Math.exp(-e.deltaY * 0.0015)); apply(false); }, { passive: false });
+    const reset = (quiet) => { s = 1; tx = 0; ty = 0; apply(!quiet); };
+    return { reset };
+  }
+  // iPad／iPhone 的 Safari：不讓整個頁面被兩指放大或雙擊放大（地圖和照片各自有自己的縮放）
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+  document.addEventListener('touchmove', e => { if (e.touches.length > 1 && !e.target.closest('.leaflet-container, .view')) e.preventDefault(); }, { passive: false });
 
   // ══════ 路由 ══════
   function route() {
